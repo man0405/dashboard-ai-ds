@@ -4,7 +4,7 @@ Run this script once to pre-compute all visualizations.
 The dashboard will then load the cached figures instantly.
 """
 import pandas as pd
-import numpy as np
+import os
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -22,62 +22,67 @@ print("=" * 80)
 print("\n📂 Loading data...")
 try:
     df_global = pd.read_parquet("sample_1m.parquet")
-    
+
     # Preprocess data once at startup
     df_global["FlightDate"] = pd.to_datetime(df_global["FlightDate"])
-    
+
     # Convert time columns to datetime format
     def convert_to_datetime(df, time_cols):
         """Convert time columns (HHMM format) to datetime.time objects"""
         for col in time_cols:
             if col in df.columns:
-                df[col] = df[col].fillna(0).astype(float).astype(int).astype(str).str.zfill(4)
+                df[col] = df[col].fillna(0).astype(
+                    float).astype(int).astype(str).str.zfill(4)
                 df[col] = df[col].replace('2400', '0000')
                 df[col+'_time'] = pd.to_datetime(
-                    df[col].str[:2] + ':' + df[col].str[2:], 
-                    format='%H:%M', 
+                    df[col].str[:2] + ':' + df[col].str[2:],
+                    format='%H:%M',
                     errors='coerce'
                 ).dt.time
         return df
-    
-    time_cols = ['CRSDepTime','DepTime','WheelsOff','WheelsOn','CRSArrTime','ArrTime']
+
+    time_cols = ['CRSDepTime', 'DepTime', 'WheelsOff',
+                 'WheelsOn', 'CRSArrTime', 'ArrTime']
     df_global = convert_to_datetime(df_global, time_cols)
-    
+
     # Drop rows with invalid time conversions
     time_cols_with_suffix = [c + '_time' for c in time_cols]
     initial_count = len(df_global)
     df_global = df_global.dropna(subset=time_cols_with_suffix)
     filtered_time_count = initial_count - len(df_global)
     if filtered_time_count > 0:
-        print(f"   Filtered {filtered_time_count:,} rows with invalid time data")
-    
+        print(
+            f"   Filtered {filtered_time_count:,} rows with invalid time data")
+
     if 'DayOfWeek' not in df_global.columns:
         df_global['DayOfWeek'] = df_global['FlightDate'].dt.dayofweek + 1
     df_global['Month'] = df_global['FlightDate'].dt.month
     df_global['Year'] = df_global['FlightDate'].dt.year
-    
+
     if 'ArrDelay' not in df_global.columns and 'ArrDelayMinutes' in df_global.columns:
         df_global['ArrDelay'] = df_global['ArrDelayMinutes']
-    
+
     # Filter extreme early arrivals
     if 'ArrDelay' in df_global.columns:
         initial_count = len(df_global)
         df_global = df_global[df_global['ArrDelay'] > -60]
         filtered_count = initial_count - len(df_global)
         if filtered_count > 0:
-            print(f"   Filtered {filtered_count:,} extreme early arrivals (< -60 min)")
-    
+            print(
+                f"   Filtered {filtered_count:,} extreme early arrivals (< -60 min)")
+
     df_sample = df_global
     SAMPLE_SIZE = len(df_global)
-    print(f"✅ Data loaded: {SAMPLE_SIZE:,} records, {len(df_global.columns)} columns")
-    
+    print(
+        f"✅ Data loaded: {SAMPLE_SIZE:,} records, {len(df_global.columns)} columns")
+
     # Pre-calculate numeric columns for correlation
-    NUMERIC_COLS = ['ArrDelay', 'ArrDelayMinutes', 'DepDelayMinutes', 'CarrierDelay', 
+    NUMERIC_COLS = ['ArrDelay', 'ArrDelayMinutes', 'DepDelayMinutes', 'CarrierDelay',
                     'WeatherDelay', 'NASDelay', 'SecurityDelay', 'LateAircraftDelay',
                     'Distance', 'ActualElapsedTime', 'CRSElapsedTime', 'AirTime',
                     'TaxiOut', 'TaxiIn', 'DayOfWeek', 'Month']
     NUMERIC_COLS = [col for col in NUMERIC_COLS if col in df_global.columns]
-    
+
     DATA_LOADED = True
 except Exception as e:
     print(f"❌ Error loading data: {e}")
@@ -126,11 +131,13 @@ print("   - Correlation matrices...")
 correlation_matrices = {}
 for feature in ['ArrDelay', 'ArrDelayMinutes', 'CarrierDelay', 'LateAircraftDelay']:
     if feature in df_global.columns and feature in NUMERIC_COLS:
-        correlation_matrices[feature] = df_global[NUMERIC_COLS].corr()[feature].sort_values(ascending=False)
+        correlation_matrices[feature] = df_global[NUMERIC_COLS].corr()[
+            feature].sort_values(ascending=False)
 
 # Airline statistics
 print("   - Airline statistics...")
-airline_avg_delay = df_global.groupby('Marketing_Airline_Network')['ArrDelayMinutes'].mean().sort_values(ascending=False)
+airline_avg_delay = df_global.groupby('Marketing_Airline_Network')[
+    'ArrDelayMinutes'].mean().sort_values(ascending=False)
 
 # Time-based statistics
 print("   - Time-based statistics...")
@@ -188,13 +195,13 @@ cached_figures['delay_minutes_distribution'] = fig_dist_minutes
 print("   2/12 - Box and Violin plots...")
 fig_box = go.Figure()
 fig_box.add_trace(go.Box(
-    x=sample_for_hist, 
+    x=sample_for_hist,
     name='Arrival Delay',
     marker_color='#00CC96',
     boxmean='sd'
 ))
 fig_box.update_layout(
-    xaxis_title='Delay (minutes)', 
+    xaxis_title='Delay (minutes)',
     height=400,
     template='plotly_white'
 )
@@ -255,19 +262,20 @@ cached_figures['correlation_heatmaps'] = correlation_figures
 # 4. Scatter plots for each feature
 print("   4/12 - Scatter plots...")
 scatter_figures = {}
-for feature in ['DepDelayMinutes', 'Distance', 'ActualElapsedTime', 
+for feature in ['DepDelayMinutes', 'Distance', 'ActualElapsedTime',
                 'CRSElapsedTime', 'AirTime', 'TaxiOut', 'TaxiIn',
-                'CarrierDelay', 'WeatherDelay', 'NASDelay', 
+                'CarrierDelay', 'WeatherDelay', 'NASDelay',
                 'SecurityDelay', 'LateAircraftDelay', 'DayOfWeek', 'Month']:
     if feature in df_sample.columns:
         x_label = FEATURE_LABELS.get(feature, feature)
         fig = px.scatter(
-            df_sample, 
-            x=feature, 
+            df_sample,
+            x=feature,
             y='ArrDelayMinutes',
-            opacity=0.3, 
+            opacity=0.3,
             trendline='ols',
-            labels={feature: x_label, 'ArrDelayMinutes': 'Arrival Delay (min)'},
+            labels={feature: x_label,
+                    'ArrDelayMinutes': 'Arrival Delay (min)'},
             title=f'{x_label} vs Arrival Delay (Sample of {SAMPLE_SIZE:,})',
             template='plotly_white'
         )
@@ -283,8 +291,8 @@ airline_df = pd.DataFrame({
     'Delay': airline_avg_delay.values
 })
 fig_bar = px.bar(
-    airline_df, 
-    x='Airline', 
+    airline_df,
+    x='Airline',
     y='Delay',
     labels={'Delay': 'Average Delay (minutes)'},
     title='Average Arrival Delay by Airline',
@@ -298,15 +306,17 @@ cached_figures['airline_delay_bar'] = fig_bar
 # 6. Airline boxplot
 print("   6/12 - Airline delay boxplot...")
 fig_box_airline = px.box(
-    df_sample, 
-    x='Marketing_Airline_Network', 
+    df_sample,
+    x='Marketing_Airline_Network',
     y='ArrDelay',
-    labels={'Marketing_Airline_Network': 'Airline', 'ArrDelay': 'Arrival Delay (minutes)'},
+    labels={'Marketing_Airline_Network': 'Airline',
+            'ArrDelay': 'Arrival Delay (minutes)'},
     title=f'Delay Distribution by Airline (Sample of {SAMPLE_SIZE:,})',
     color='Marketing_Airline_Network',
     template='plotly_white'
 )
-fig_box_airline.update_layout(showlegend=False, xaxis_tickangle=-45, height=400)
+fig_box_airline.update_layout(
+    showlegend=False, xaxis_tickangle=-45, height=400)
 fig_box_airline.update_yaxes(range=[-50, 200])
 cached_figures['airline_delay_box'] = fig_box_airline
 
@@ -317,8 +327,8 @@ day_df = pd.DataFrame({
     'Delay': day_avg_delay.values
 })
 fig_day = px.bar(
-    day_df, 
-    x='Day', 
+    day_df,
+    x='Day',
     y='Delay',
     labels={'Delay': 'Average Delay (minutes)'},
     title='Average Delay by Day of Week',
@@ -336,8 +346,8 @@ month_df = pd.DataFrame({
     'Delay': month_avg_delay.values
 })
 fig_month = px.bar(
-    month_df, 
-    x='Month', 
+    month_df,
+    x='Month',
     y='Delay',
     labels={'Delay': 'Average Delay (minutes)'},
     title='Average Delay by Month',
@@ -351,7 +361,8 @@ cached_figures['month_delay_bar'] = fig_month
 # 9. Delay causes comparison
 print("   9/12 - Delay causes comparison...")
 df_causes = df_global.copy()
-df_causes['FlightStatus'] = df_causes['ArrDelayMinutes'].apply(lambda x: 'delayed' if x > 0 else 'on time')
+df_causes['FlightStatus'] = df_causes['ArrDelayMinutes'].apply(
+    lambda x: 'delayed' if x > 0 else 'on time')
 
 delay_causes = {
     'Total flights': None,
@@ -374,15 +385,16 @@ row_col_positions = [(1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3)]
 
 for idx, (cause_name, cause_col) in enumerate(delay_causes.items()):
     row, col = row_col_positions[idx]
-    
+
     if cause_name == 'Total flights':
         status_counts = df_causes['FlightStatus'].value_counts()
     else:
-        df_cause = df_causes[df_causes[cause_col] > 0] if cause_col in df_causes.columns else pd.DataFrame()
+        df_cause = df_causes[df_causes[cause_col] >
+                             0] if cause_col in df_causes.columns else pd.DataFrame()
         if len(df_cause) == 0:
             continue
         status_counts = df_cause['FlightStatus'].value_counts()
-    
+
     for status in ['delayed', 'on time']:
         count = status_counts.get(status, 0)
         fig_causes.add_trace(
@@ -434,7 +446,6 @@ with open('cached_figures.pkl', 'wb') as f:
 print("   ✓ Figures saved to 'cached_figures.pkl'")
 
 # Calculate file sizes
-import os
 stats_size = os.path.getsize('cached_stats.pkl') / 1024 / 1024
 figures_size = os.path.getsize('cached_figures.pkl') / 1024 / 1024
 
@@ -442,8 +453,9 @@ print("\n" + "=" * 80)
 print("✅ GENERATION COMPLETE!")
 print("=" * 80)
 print(f"📊 Total flights processed: {dataset_stats['total_flights']:,}")
-print(f"📈 Total figures generated: {len(cached_figures) + len(scatter_figures) + len(correlation_figures)}")
-print(f"💾 Cache size:")
+print(
+    f"📈 Total figures generated: {len(cached_figures) + len(scatter_figures) + len(correlation_figures)}")
+print("💾 Cache size:")
 print(f"   - Statistics: {stats_size:.2f} MB")
 print(f"   - Figures: {figures_size:.2f} MB")
 print(f"   - Total: {stats_size + figures_size:.2f} MB")

@@ -1,54 +1,42 @@
 import dash
 from dash import dcc, html, Input, Output, State
 import dash_bootstrap_components as dbc
-import pandas as pd
 import numpy as np
-import plotly.express as px
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import pickle
-import os
 import warnings
-from functools import lru_cache
 warnings.filterwarnings('ignore')
 
 app = dash.Dash(__name__, external_stylesheets=[dbc.themes.BOOTSTRAP])
 app.title = "Flight Delay Analysis Dashboard"
 
-# ============== LOAD DATA FROM PARQUET ==============
-PARQUET_FILE = 'sample_1m.parquet'
-df = None
+# ============== LOAD CACHED DATA ==============
 dataset_stats = {}
+cached_figures = {}
 DATA_LOADED = False
 
 try:
-    print("Loading data from parquet file...")
-    df = pd.read_parquet(PARQUET_FILE)
+    print("⚡ Loading cached data...")
 
-    # Fix column names - map to expected names
-    if 'Marketing_Airline_Network' in df.columns and 'Reporting_Airline' not in df.columns:
-        df['Reporting_Airline'] = df['Marketing_Airline_Network']
+    # Load pre-computed statistics
+    with open('cached_stats.pkl', 'rb') as f:
+        dataset_stats = pickle.load(f)
 
-    # Calculate DayOfWeek from FlightDate if not present
-    if 'DayOfWeek' not in df.columns and 'FlightDate' in df.columns:
-        df['FlightDate'] = pd.to_datetime(df['FlightDate'])
-        df['DayOfWeek'] = df['FlightDate'].dt.dayofweek + 1  # 1=Monday, 7=Sunday
+    # Load pre-generated figures
+    with open('cached_figures.pkl', 'rb') as f:
+        cached_figures = pickle.load(f)
 
-    # Calculate basic stats
-    dataset_stats = {
-        'total_flights': len(df),
-        'min_date': f"{int(df['Year'].min())}-{int(df['Month'].min()):02d}",
-        'max_date': f"{int(df['Year'].max())}-{int(df['Month'].max()):02d}",
-        'n_airlines': df['Reporting_Airline'].nunique() if 'Reporting_Airline' in df.columns else 0,
-        'avg_delay': df['ArrDelayMinutes'].mean() if 'ArrDelayMinutes' in df.columns else 0,
-        'max_delay': df['ArrDelayMinutes'].max() if 'ArrDelayMinutes' in df.columns else 0,
-    }
     DATA_LOADED = True
-    print(f"Loaded {len(df):,} flights successfully!")
-except Exception as e:
-    print(f"Error loading parquet file: {e}")
+    print("✅ Cached data loaded instantly!")
+    print(f"   📊 Dataset: {dataset_stats['total_flights']:,} flights")
+    print(f"   📈 Figures: {len(cached_figures)} cached")
+
+except FileNotFoundError:
+    print("❌ Error: Cached files not found!")
+    print("   Please run 'python generate_figures.py' first to generate cached data.")
     DATA_LOADED = False
-    df = pd.DataFrame()
+except Exception as e:
+    print(f"❌ Error loading cached data: {e}")
+    DATA_LOADED = False
 
 # ============== LOAD MODELS ==============
 loaded_models = {}
@@ -89,7 +77,7 @@ for model_name, model_path in model_files.items():
 
     except FileNotFoundError:
         pass
-    except Exception as e:
+    except Exception:
         pass
 
 if loaded_models:
@@ -117,295 +105,48 @@ FEATURE_LABELS = {
     'Month': 'Month'
 }
 
-# ============== FIGURE GENERATION FUNCTIONS ==============
-# Use sampling for better performance
-SAMPLE_SIZE = 50000  # Sample size for scatter plots
-
-
-def create_delay_distribution():
-    """Create ArrDelay distribution histogram"""
-    if df is None or 'ArrDelay' not in df.columns:
-        return {}
-
-    data = df['ArrDelay'].dropna()
-    # Clip to reasonable range for visualization
-    data = data.clip(-60, 180)
-
-    fig = px.histogram(data, nbins=50,
-                       title='',
-                       labels={'value': 'Arrival Delay (minutes)', 'count': 'Frequency'})
-    fig.update_layout(showlegend=False, margin=dict(l=40, r=40, t=40, b=40))
-    fig.update_traces(marker_color='steelblue')
-    return fig
-
-
-def create_delay_minutes_distribution():
-    """Create ArrDelayMinutes distribution histogram"""
-    if df is None or 'ArrDelayMinutes' not in df.columns:
-        return {}
-
-    data = df['ArrDelayMinutes'].dropna()
-    # Clip to reasonable range
-    data = data[data <= 180]
-
-    fig = px.histogram(data, nbins=50,
-                       title='',
-                       labels={'value': 'Arrival Delay Minutes', 'count': 'Frequency'})
-    fig.update_layout(showlegend=False, margin=dict(l=40, r=40, t=40, b=40))
-    fig.update_traces(marker_color='coral')
-    return fig
-
-
-def create_delay_boxplot():
-    """Create box plot for arrival delays"""
-    if df is None or 'ArrDelayMinutes' not in df.columns:
-        return {}
-
-    data = df['ArrDelayMinutes'].dropna()
-    data = data[data <= 200]  # Clip outliers for better visualization
-
-    fig = go.Figure()
-    fig.add_trace(go.Box(y=data, name='Arrival Delay',
-                  marker_color='steelblue'))
-    fig.update_layout(margin=dict(l=40, r=40, t=40, b=40))
-    return fig
-
-
-def create_delay_violin():
-    """Create violin plot for arrival delays"""
-    if df is None or 'ArrDelayMinutes' not in df.columns:
-        return {}
-
-    data = df['ArrDelayMinutes'].dropna()
-    data = data[data <= 200]
-
-    fig = go.Figure()
-    fig.add_trace(go.Violin(y=data, name='Arrival Delay',
-                            box_visible=True, meanline_visible=True,
-                            fillcolor='lightseagreen', line_color='darkslategray'))
-    fig.update_layout(margin=dict(l=40, r=40, t=40, b=40))
-    return fig
-
-
-def create_correlation_heatmap(main_feature='ArrDelayMinutes'):
-    """Create correlation heatmap matrix"""
-    if df is None:
-        return {}
-
-    numeric_cols = ['ArrDelay', 'ArrDelayMinutes', 'DepDelayMinutes', 'Distance',
-                    'CarrierDelay', 'WeatherDelay', 'NASDelay', 'SecurityDelay',
-                    'LateAircraftDelay', 'TaxiOut', 'TaxiIn', 'AirTime']
-
-    available_cols = [col for col in numeric_cols if col in df.columns]
-
-    if not available_cols:
-        return {}
-
-    # Calculate correlation matrix
-    corr_matrix = df[available_cols].corr()
-
-    # Create heatmap
-    fig = go.Figure(data=go.Heatmap(
-        z=corr_matrix.values,
-        x=corr_matrix.columns,
-        y=corr_matrix.index,
-        colorscale='RdBu_r',
-        zmid=0,
-        zmin=-1,
-        zmax=1,
-        text=np.round(corr_matrix.values, 2),
-        texttemplate='%{text}',
-        textfont={"size": 10},
-        hovertemplate='%{x} vs %{y}<br>Correlation: %{z:.3f}<extra></extra>',
-        colorbar=dict(title='Correlation')
-    ))
-
-    fig.update_layout(
-        title=f'Feature Correlation Matrix',
-        xaxis_title='',
-        yaxis_title='',
-        margin=dict(l=100, r=40, t=60, b=100),
-        height=500,
-        xaxis=dict(tickangle=45)
-    )
-    return fig
-
-
-def create_scatter_plot(feature='DepDelayMinutes'):
-    """Create scatter plot for feature vs ArrDelayMinutes"""
-    if df is None or feature not in df.columns or 'ArrDelayMinutes' not in df.columns:
-        return {}
-
-    # Sample for performance
-    sample_df = df[[feature, 'ArrDelayMinutes']].dropna().sample(
-        min(SAMPLE_SIZE, len(df)), random_state=42
-    )
-
-    # Clip outliers for better visualization
-    sample_df = sample_df[sample_df['ArrDelayMinutes'] <= 200]
-    if feature in ['DepDelayMinutes', 'CarrierDelay', 'WeatherDelay', 'NASDelay',
-                   'SecurityDelay', 'LateAircraftDelay']:
-        sample_df = sample_df[sample_df[feature] <= 200]
-
-    fig = px.scatter(sample_df, x=feature, y='ArrDelayMinutes',
-                     opacity=0.3,
-                     labels={feature: FEATURE_LABELS.get(feature, feature),
-                             'ArrDelayMinutes': 'Arrival Delay (min)'})
-    fig.update_layout(margin=dict(l=40, r=40, t=40, b=40))
-    fig.update_traces(marker=dict(size=4))
-    return fig
-
-
-def create_airline_delay_bar():
-    """Create bar chart for average delay by airline"""
-    if df is None or 'Reporting_Airline' not in df.columns:
-        return {}
-
-    airline_delay = df.groupby('Reporting_Airline')[
-        'ArrDelayMinutes'].mean().sort_values(ascending=True)
-
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=airline_delay.values,
-        y=airline_delay.index,
-        orientation='h',
-        marker_color='steelblue'
-    ))
-    fig.update_layout(
-        xaxis_title='Average Arrival Delay (min)',
-        yaxis_title='Airline',
-        margin=dict(l=60, r=40, t=40, b=40)
-    )
-    return fig
-
-
-def create_airline_delay_box():
-    """Create box plot for delay distribution by airline"""
-    if df is None or 'Reporting_Airline' not in df.columns:
-        return {}
-
-    # Sample for performance
-    sample_df = df[['Reporting_Airline', 'ArrDelayMinutes']].dropna()
-    sample_df = sample_df[sample_df['ArrDelayMinutes'] <= 200]
-
-    fig = px.box(sample_df, x='Reporting_Airline', y='ArrDelayMinutes',
-                 labels={'Reporting_Airline': 'Airline', 'ArrDelayMinutes': 'Arrival Delay (min)'})
-    fig.update_layout(margin=dict(l=40, r=40, t=40, b=40))
-    return fig
-
-
-def create_day_delay_bar():
-    """Create bar chart for delay by day of week"""
-    if df is None or 'DayOfWeek' not in df.columns:
-        return {}
-
-    day_delay = df.groupby('DayOfWeek')['ArrDelayMinutes'].mean()
-
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=[DAY_NAMES.get(d, d) for d in day_delay.index],
-        y=day_delay.values,
-        marker_color='coral'
-    ))
-    fig.update_layout(
-        xaxis_title='Day of Week',
-        yaxis_title='Average Arrival Delay (min)',
-        margin=dict(l=40, r=40, t=40, b=40)
-    )
-    return fig
-
-
-def create_month_delay_bar():
-    """Create bar chart for delay by month"""
-    if df is None or 'Month' not in df.columns:
-        return {}
-
-    month_delay = df.groupby('Month')['ArrDelayMinutes'].mean()
-
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=[MONTH_NAMES.get(m, m) for m in month_delay.index],
-        y=month_delay.values,
-        marker_color='mediumseagreen'
-    ))
-    fig.update_layout(
-        xaxis_title='Month',
-        yaxis_title='Average Arrival Delay (min)',
-        margin=dict(l=40, r=40, t=40, b=40)
-    )
-    return fig
-
-
-def create_delay_causes_comparison():
-    """Create comparison chart for delay causes"""
-    if df is None:
-        return {}
-
-    delay_cols = ['CarrierDelay', 'WeatherDelay',
-                  'NASDelay', 'SecurityDelay', 'LateAircraftDelay']
-    available_cols = [col for col in delay_cols if col in df.columns]
-
-    if not available_cols:
-        return {}
-
-    avg_delays = df[available_cols].mean()
-
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=[col.replace('Delay', ' Delay') for col in avg_delays.index],
-        y=avg_delays.values,
-        marker_color=['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7']
-    ))
-    fig.update_layout(
-        xaxis_title='Delay Cause',
-        yaxis_title='Average Delay (min)',
-        margin=dict(l=40, r=40, t=40, b=60)
-    )
-    return fig
-
-
-# ============== CACHE FOR COMPUTED FIGURES ==============
-figure_cache = {}
-
-
-def get_cached_figure(fig_name, generator_func, *args):
-    """Get figure from cache or generate it"""
-    cache_key = f"{fig_name}_{args}" if args else fig_name
-    if cache_key not in figure_cache:
-        figure_cache[cache_key] = generator_func(
-            *args) if args else generator_func()
-    return figure_cache[cache_key]
-
-
-# ============== PRE-COMPUTE ALL FIGURES AT STARTUP ==============
+# ============== PRE-BUILD EDA CONTENT ==============
+# Build dataset info once at startup
 if DATA_LOADED:
-    print("Pre-computing figures...")
-    # Basic distributions
-    figure_cache['delay_distribution'] = create_delay_distribution()
-    figure_cache['delay_minutes_distribution'] = create_delay_minutes_distribution()
-    figure_cache['delay_boxplot'] = create_delay_boxplot()
-    figure_cache['delay_violin'] = create_delay_violin()
+    dataset_info_content = html.Div([
+        dbc.Row([
+            dbc.Col([
+                html.H5("📌 Total Flights:", className="text-primary"),
+                html.H3(f"{dataset_stats['total_flights']:,}")
+            ], width=2),
+            dbc.Col([
+                html.H5("📌 Date Range:", className="text-primary"),
+                html.H6(
+                    f"{dataset_stats['min_date']} to {dataset_stats['max_date']}")
+            ], width=2),
+            dbc.Col([
+                html.H5("📌 Airlines:", className="text-primary"),
+                html.H3(f"{dataset_stats['n_airlines']}")
+            ], width=2),
+            dbc.Col([
+                html.H5("📌 Avg Delay:", className="text-primary"),
+                html.H3(f"{dataset_stats['avg_delay']:.1f} min")
+            ], width=2),
+            dbc.Col([
+                html.H5("📌 Max Delay:", className="text-danger"),
+                html.H3(f"{dataset_stats['max_delay']:.1f} min")
+            ], width=2)
+        ])
+    ])
 
-    # Airline charts
-    figure_cache['airline_delay_bar'] = create_airline_delay_bar()
-    figure_cache['airline_delay_box'] = create_airline_delay_box()
+    # Get default correlation heatmap
+    correlation_heatmaps = cached_figures.get('correlation_heatmaps', {})
+    default_correlation = correlation_heatmaps.get(
+        'ArrDelayMinutes', cached_figures.get('correlation_heatmap', {}))
 
-    # Time analysis
-    figure_cache['day_delay_bar'] = create_day_delay_bar()
-    figure_cache['month_delay_bar'] = create_month_delay_bar()
-
-    # Delay causes
-    figure_cache['delay_causes_comparison'] = create_delay_causes_comparison()
-
-    # Correlation heatmap (full matrix)
-    figure_cache['correlation_heatmap'] = create_correlation_heatmap()
-
-    # Scatter plots for common features
-    for feat in ['DepDelayMinutes', 'Distance', 'CarrierDelay', 'WeatherDelay']:
-        figure_cache[f'scatter_{feat}_(\'{feat}\',)'] = create_scatter_plot(
-            feat)
-
-    print("Figures pre-computed!")
+    # Get default scatter plot
+    scatter_plots = cached_figures.get('scatter_plots', {})
+    default_scatter = scatter_plots.get('DepDelayMinutes', {})
+else:
+    dataset_info_content = html.P(
+        "No data loaded. Please run 'python generate_figures.py' first.", className="text-warning")
+    default_correlation = {}
+    default_scatter = {}
 
 # ============== LAYOUT ==============
 app.layout = dbc.Container([
@@ -413,8 +154,6 @@ app.layout = dbc.Container([
         dbc.Col([
             html.H1("✈️ Flight Delay Analysis Dashboard",
                     className="text-center text-primary mb-4 mt-4"),
-            html.P("Analyze flight delays and predict arrival times using machine learning",
-                   className="text-center text-muted"),
             html.Hr()
         ])
     ]),
@@ -588,7 +327,7 @@ app.layout = dbc.Container([
                         dbc.CardBody([
                             html.H4("Dataset Overview",
                                     className="card-title"),
-                            html.Div(id='dataset-info')
+                            dataset_info_content
                         ])
                     ], className="mt-3")
                 ], width=12)
@@ -601,10 +340,10 @@ app.layout = dbc.Container([
                                     className="card-title"),
                             html.P("Includes negative values (early arrivals)",
                                    className="text-muted small"),
-                            dcc.Loading(
-                                id="loading-delay-dist",
-                                type="default",
-                                children=[dcc.Graph(id='delay-distribution')]
+                            dcc.Graph(
+                                id='delay-distribution',
+                                figure=cached_figures.get(
+                                    'delay_distribution', {})
                             )
                         ])
                     ], className="mt-3")
@@ -616,11 +355,10 @@ app.layout = dbc.Container([
                                     className="card-title"),
                             html.P("Only positive delay values",
                                    className="text-muted small"),
-                            dcc.Loading(
-                                id="loading-delay-minutes",
-                                type="default",
-                                children=[
-                                    dcc.Graph(id='delay-minutes-distribution')]
+                            dcc.Graph(
+                                id='delay-minutes-distribution',
+                                figure=cached_figures.get(
+                                    'delay_minutes_distribution', {})
                             )
                         ])
                     ], className="mt-3")
@@ -632,10 +370,9 @@ app.layout = dbc.Container([
                         dbc.CardBody([
                             html.H4("Arrival Delay Box Plot",
                                     className="card-title"),
-                            dcc.Loading(
-                                id="loading-boxplot",
-                                type="default",
-                                children=[dcc.Graph(id='delay-boxplot')]
+                            dcc.Graph(
+                                id='delay-boxplot',
+                                figure=cached_figures.get('delay_boxplot', {})
                             )
                         ])
                     ], className="mt-3")
@@ -645,10 +382,9 @@ app.layout = dbc.Container([
                         dbc.CardBody([
                             html.H4("Violin Plot of Arrival Delays",
                                     className="card-title"),
-                            dcc.Loading(
-                                id="loading-violin",
-                                type="default",
-                                children=[dcc.Graph(id='delay-violin')]
+                            dcc.Graph(
+                                id='delay-violin',
+                                figure=cached_figures.get('delay_violin', {})
                             )
                         ])
                     ], className="mt-3")
@@ -662,10 +398,9 @@ app.layout = dbc.Container([
                                     className="card-title"),
                             html.P(
                                 "Correlation matrix between all numeric features", className="text-muted small"),
-                            dcc.Loading(
-                                id="loading-correlation",
-                                type="default",
-                                children=[dcc.Graph(id='correlation-heatmap')]
+                            dcc.Graph(
+                                id='correlation-heatmap',
+                                figure=default_correlation
                             )
                         ])
                     ], className="mt-3")
@@ -690,10 +425,9 @@ app.layout = dbc.Container([
                                 clearable=False,
                                 className="mb-3"
                             ),
-                            dcc.Loading(
-                                id="loading-scatter",
-                                type="default",
-                                children=[dcc.Graph(id='dep-arr-scatter')]
+                            dcc.Graph(
+                                id='dep-arr-scatter',
+                                figure=default_scatter
                             )
                         ])
                     ], className="mt-3")
@@ -705,10 +439,10 @@ app.layout = dbc.Container([
                         dbc.CardBody([
                             html.H4("Average Delay by Airline",
                                     className="card-title"),
-                            dcc.Loading(
-                                id="loading-airline-bar",
-                                type="default",
-                                children=[dcc.Graph(id='airline-delay-bar')]
+                            dcc.Graph(
+                                id='airline-delay-bar',
+                                figure=cached_figures.get(
+                                    'airline_delay_bar', {})
                             )
                         ])
                     ], className="mt-3")
@@ -718,10 +452,10 @@ app.layout = dbc.Container([
                         dbc.CardBody([
                             html.H4("Delay Distribution by Airline",
                                     className="card-title"),
-                            dcc.Loading(
-                                id="loading-airline-box",
-                                type="default",
-                                children=[dcc.Graph(id='airline-delay-box')]
+                            dcc.Graph(
+                                id='airline-delay-box',
+                                figure=cached_figures.get(
+                                    'airline_delay_box', {})
                             )
                         ])
                     ], className="mt-3")
@@ -733,10 +467,9 @@ app.layout = dbc.Container([
                         dbc.CardBody([
                             html.H4("Delay by Day of Week",
                                     className="card-title"),
-                            dcc.Loading(
-                                id="loading-day",
-                                type="default",
-                                children=[dcc.Graph(id='day-delay-bar')]
+                            dcc.Graph(
+                                id='day-delay-bar',
+                                figure=cached_figures.get('day_delay_bar', {})
                             )
                         ])
                     ], className="mt-3")
@@ -745,10 +478,10 @@ app.layout = dbc.Container([
                     dbc.Card([
                         dbc.CardBody([
                             html.H4("Delay by Month", className="card-title"),
-                            dcc.Loading(
-                                id="loading-month",
-                                type="default",
-                                children=[dcc.Graph(id='month-delay-bar')]
+                            dcc.Graph(
+                                id='month-delay-bar',
+                                figure=cached_figures.get(
+                                    'month_delay_bar', {})
                             )
                         ])
                     ], className="mt-3")
@@ -762,11 +495,10 @@ app.layout = dbc.Container([
                                     className="card-title"),
                             html.P(
                                 "Comparison of delayed vs on-time flights for different delay causes", className="text-muted small"),
-                            dcc.Loading(
-                                id="loading-causes",
-                                type="default",
-                                children=[
-                                    dcc.Graph(id='delay-causes-comparison')]
+                            dcc.Graph(
+                                id='delay-causes-comparison',
+                                figure=cached_figures.get(
+                                    'delay_causes_comparison', {})
                             )
                         ])
                     ], className="mt-3")
@@ -778,118 +510,20 @@ app.layout = dbc.Container([
 
 # ============== CALLBACKS ==============
 
-
-@app.callback(
-    [Output('dataset-info', 'children'),
-     Output('delay-distribution', 'figure'),
-     Output('delay-minutes-distribution', 'figure'),
-     Output('delay-boxplot', 'figure'),
-     Output('delay-violin', 'figure')],
-    Input('tabs', 'active_tab')
-)
-def update_overview(active_tab):
-    if active_tab != 'eda' or not DATA_LOADED:
-        return "No data loaded", {}, {}, {}, {}
-
-    info = html.Div([
-        dbc.Row([
-            dbc.Col([
-                html.H5("Total Flights:", className="text-primary"),
-                html.H3(f"{dataset_stats['total_flights']:,}")
-            ], width=2),
-            dbc.Col([
-                html.H5("Date Range:", className="text-primary"),
-                html.H6(
-                    f"{dataset_stats['min_date']} to {dataset_stats['max_date']}")
-            ], width=2),
-            dbc.Col([
-                html.H5("Airlines:", className="text-primary"),
-                html.H3(f"{dataset_stats['n_airlines']}")
-            ], width=2),
-            dbc.Col([
-                html.H5("Avg Delay:", className="text-primary"),
-                html.H3(f"{dataset_stats['avg_delay']:.1f} min")
-            ], width=2),
-            dbc.Col([
-                html.H5("Max Delay:", className="text-danger"),
-                html.H3(f"{dataset_stats['max_delay']:.1f} min")
-            ], width=2)
-        ])
-    ])
-
-    return (
-        info,
-        get_cached_figure('delay_distribution', create_delay_distribution),
-        get_cached_figure('delay_minutes_distribution',
-                          create_delay_minutes_distribution),
-        get_cached_figure('delay_boxplot', create_delay_boxplot),
-        get_cached_figure('delay_violin', create_delay_violin)
-    )
-
-
-@app.callback(
-    Output('correlation-heatmap', 'figure'),
-    Input('tabs', 'active_tab')
-)
-def update_correlation(active_tab):
-    if active_tab != 'eda' or not DATA_LOADED:
-        return {}
-
-    return get_cached_figure('correlation_heatmap', create_correlation_heatmap)
+# Only scatter plot needs a callback for dropdown interactivity
 
 
 @app.callback(
     Output('dep-arr-scatter', 'figure'),
-    [Input('tabs', 'active_tab'),
-     Input('scatter-feature-dropdown', 'value')]
+    Input('scatter-feature-dropdown', 'value')
 )
-def update_scatter(active_tab, selected_feature):
-    if active_tab != 'eda' or not DATA_LOADED:
+def update_scatter(selected_feature):
+    if not DATA_LOADED:
         return {}
 
-    return get_cached_figure(f'scatter_{selected_feature}',
-                             create_scatter_plot, selected_feature)
-
-
-@app.callback(
-    [Output('airline-delay-bar', 'figure'),
-     Output('airline-delay-box', 'figure')],
-    Input('tabs', 'active_tab')
-)
-def update_airlines(active_tab):
-    if active_tab != 'eda' or not DATA_LOADED:
-        return {}, {}
-
-    return (
-        get_cached_figure('airline_delay_bar', create_airline_delay_bar),
-        get_cached_figure('airline_delay_box', create_airline_delay_box)
-    )
-
-
-@app.callback(
-    [Output('day-delay-bar', 'figure'),
-     Output('month-delay-bar', 'figure')],
-    Input('tabs', 'active_tab')
-)
-def update_time_analysis(active_tab):
-    if active_tab != 'eda' or not DATA_LOADED:
-        return {}, {}
-
-    return (
-        get_cached_figure('day_delay_bar', create_day_delay_bar),
-        get_cached_figure('month_delay_bar', create_month_delay_bar)
-    )
-
-
-@app.callback(
-    Output('delay-causes-comparison', 'figure'),
-    Input('tabs', 'active_tab')
-)
-def update_delay_causes(active_tab):
-    if active_tab != 'eda' or not DATA_LOADED:
-        return {}
-
-    return get_cached_figure('delay_causes_comparison', create_delay_causes_comparison)
+    # Get scatter plot from cache
+    scatter_plots = cached_figures.get('scatter_plots', {})
+    return scatter_plots.get(selected_feature, {})
 
 
 @app.callback(
@@ -994,7 +628,7 @@ def predict_delay(n_clicks, selected_model_name, year, month, day_of_month, airl
         return html.Div([
             dbc.Alert([
                 html.H5(f"{selected_model_name}", className="text-muted mb-3"),
-                html.H3(f"Predicted Departure Delay",
+                html.H3("Predicted Departure Delay",
                         className="alert-heading"),
                 html.Hr(),
                 html.H1(f"{prediction:.1f} minutes",
@@ -1031,4 +665,11 @@ def predict_delay(n_clicks, selected_model_name, year, month, day_of_month, airl
 
 
 if __name__ == '__main__':
-    app.run(debug=True, port=8050)
+    if not DATA_LOADED:
+        print("\nWarning: Cached data not loaded.")
+        print("   Please run 'python generate_figures.py' first to generate cached data.")
+    print("\n🚀 Starting Flight Delay Analysis Dashboard...")
+    print("📍 Access at: http://127.0.0.1:8050")
+    print("=" * 60)
+    # Use debug=False to avoid hot-reload callback caching issues
+    app.run(debug=False, port=8050)

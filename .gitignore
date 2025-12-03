@@ -69,3 +69,6 @@ Thumbs.db
 app.py
 app.py.bak
 sample_1m.parquet
+cached_figures.pkl
+dataset_stats.pkl
+cached_stats.pkl
